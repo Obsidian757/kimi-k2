@@ -1,0 +1,535 @@
+{
+  "name": "12th House AI - Strategy Consultant",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-strategy-consultation",
+        "responseMode": "responseNode",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook - Receive Client Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 460],
+      "webhookId": "ai-strategy-consultation"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ client_input: $json.body.transcript || $json.body.notes || $json.body.text || '', client_name: $json.body.client_name || 'Unknown', industry: $json.body.industry || '', company_size: $json.body.company_size || '', business_stage: $json.body.business_stage || '', additional_context: $json.body.context || '', submission_timestamp: new Date().toISOString(), input_type: $json.body.transcript ? 'transcript' : ($json.body.notes ? 'meeting_notes' : 'text') }) }}",
+        "options": {}
+      },
+      "id": "set-input",
+      "name": "Validate & Structure Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 460]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-input-exists",
+              "leftValue": "={{ $json.client_input }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "input-guard",
+      "name": "Input Validation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 460]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Missing required input. Provide transcript, notes, or text in the request body.', required_fields: ['transcript OR notes OR text'], optional_fields: ['client_name', 'industry', 'company_size', 'business_stage', 'context'], example: { transcript: 'Client meeting transcript text...', client_name: 'Acme Corp', industry: 'fintech', business_stage: 'growth' } }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "error-response",
+      "name": "Error - Missing Input",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [900, 620]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5-20250929",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=Analyze the following client input and extract structured context.\n\nClient Name: {{ $json.client_name }}\nIndustry (if provided): {{ $json.industry }}\nCompany Size (if provided): {{ $json.company_size }}\nBusiness Stage (if provided): {{ $json.business_stage }}\nAdditional Context: {{ $json.additional_context }}\n\n--- CLIENT INPUT ---\n{{ $json.client_input }}\n--- END INPUT ---\n\nExtract and return a JSON object with EXACTLY this structure (no markdown, no code fences, just raw JSON):\n{\n  \"company\": \"Company name or 'Unknown'\",\n  \"industry\": \"Primary industry\",\n  \"size\": \"Employee count or revenue if mentioned\",\n  \"business_model\": \"How they make money\",\n  \"business_stage\": \"ideation | mvp | growth | scale | unknown\",\n  \"stated_goals\": [\"goal 1\", \"goal 2\"],\n  \"known_constraints\": [\"constraint 1\", \"constraint 2\"],\n  \"key_topics\": [\"topic mentioned 1\", \"topic mentioned 2\"],\n  \"extraction_confidence\": \"high | medium | low\",\n  \"notes\": \"Any important context that doesn't fit above categories\"\n}\n\nIMPORTANT:\n- Only include information explicitly stated or clearly implied in the input\n- Do NOT invent or assume details not present\n- If a field has no data, use empty string or empty array\n- Mark extraction_confidence based on how much usable information was available"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.1,
+          "maxTokens": 2000
+        }
+      },
+      "id": "step1-extract-context",
+      "name": "Step 1 - Extract Client Context",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [900, 300],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ (() => { try { const text = typeof $json.message === 'string' ? $json.message : JSON.stringify($json.message); const cleaned = text.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim(); return cleaned; } catch(e) { return JSON.stringify({ error: 'Failed to parse context', raw: $json.message }); } })() }}",
+        "options": {}
+      },
+      "id": "parse-context",
+      "name": "Parse Context JSON",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'sonar-pro', messages: [ { role: 'system', content: 'You are a business research analyst. Focus on current market data, competitive landscape, industry trends, and business metrics. Include specific numbers, dates, and sources. Be comprehensive but factual.' }, { role: 'user', content: 'Research the following for a business consultation:\\n\\nCompany/Context: ' + ($json.company || 'Unknown') + '\\nIndustry: ' + ($json.industry || 'Not specified') + '\\nBusiness Model: ' + ($json.business_model || 'Not specified') + '\\nKey Topics: ' + (Array.isArray($json.key_topics) ? $json.key_topics.join(', ') : 'General business analysis') + '\\n\\nProvide:\\n1. Current market size and growth rates for this industry\\n2. Key competitors and their recent moves\\n3. Relevant regulatory changes or trends\\n4. Technology trends affecting this space\\n5. Recent notable deals, funding rounds, or market events' } ], search_recency_filter: 'month', return_related_questions: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "perplexity-research",
+      "name": "Perplexity - Market Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 180],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PERPLEXITY_CREDENTIAL_ID",
+          "name": "Perplexity API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'sonar-pro', messages: [ { role: 'system', content: 'You are an AI implementation specialist. Focus on practical AI solutions, realistic ROI data, implementation timelines, and case studies. Be specific about which AI technologies apply and their maturity levels.' }, { role: 'user', content: 'Research AI implementation opportunities for:\\n\\nIndustry: ' + ($json.industry || 'General business') + '\\nBusiness Model: ' + ($json.business_model || 'Not specified') + '\\nGoals: ' + (Array.isArray($json.stated_goals) ? $json.stated_goals.join(', ') : 'General improvement') + '\\n\\nProvide:\\n1. Most impactful AI use cases for this industry with real-world examples\\n2. Typical ROI ranges and timelines for AI implementations in this sector\\n3. Common pitfalls and readiness requirements\\n4. Build vs buy vs partner analysis for typical solutions\\n5. Non-AI alternatives that might be simpler or more cost-effective' } ], search_recency_filter: 'month', return_related_questions: true }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "perplexity-ai-opportunities",
+      "name": "Perplexity - AI Opportunity Research",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 420],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "PERPLEXITY_CREDENTIAL_ID",
+          "name": "Perplexity API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ client_context: $('Parse Context JSON').item.json, market_research: { content: $('Perplexity - Market Research').item.json.choices?.[0]?.message?.content || 'Research unavailable', citations: $('Perplexity - Market Research').item.json.citations || [], related_questions: $('Perplexity - Market Research').item.json.related_questions || [] }, ai_research: { content: $('Perplexity - AI Opportunity Research').item.json.choices?.[0]?.message?.content || 'Research unavailable', citations: $('Perplexity - AI Opportunity Research').item.json.choices?.[0]?.message?.citations || [] }, original_input: $('Validate & Structure Input').item.json.client_input }) }}",
+        "options": {}
+      },
+      "id": "merge-research",
+      "name": "Merge Research Results",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5-20250929",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a Senior AI Strategy Consultant for 12th House AI, specializing in identifying high-ROI AI implementation opportunities for SMBs and government contractors.\n\nYou have been given:\n1. A client transcript/meeting notes\n2. Extracted client context\n3. Real-time market research\n4. AI opportunity research\n\nYour job is to identify specific pain points from the transcript and evaluate whether AI solutions are appropriate.\n\n--- ORIGINAL CLIENT INPUT ---\n{{ $json.original_input }}\n--- END INPUT ---\n\n--- EXTRACTED CONTEXT ---\n{{ JSON.stringify($json.client_context, null, 2) }}\n--- END CONTEXT ---\n\n--- MARKET RESEARCH ---\n{{ $json.market_research.content }}\n\nCitations: {{ JSON.stringify($json.market_research.citations) }}\n--- END RESEARCH ---\n\n--- AI OPPORTUNITY RESEARCH ---\n{{ $json.ai_research.content }}\n--- END AI RESEARCH ---\n\nNow perform Steps 2-3 of the analysis:\n\nSTEP 2: IDENTIFY PAIN POINTS\nFor each problem mentioned in the original input:\n- What is the specific problem?\n- What baseline metrics exist (if any)?\n- What is the business impact?\n- Direct quote or evidence from the transcript\n\nSTEP 3: EVALUATE OPPORTUNITIES\nFor each potential opportunity:\n- Is AI actually needed, or would a simpler solution work?\n- What's the implementation complexity?\n- What's the realistic ROI (only if baseline data exists)?\n- What are the readiness concerns?\n\nCRITICAL RULES:\n1. DO NOT invent or assume processes not mentioned in the transcript\n2. DO NOT fabricate ROI numbers - if baseline data is missing, say so\n3. DO NOT ignore simpler alternatives to AI\n4. DO distinguish between what the client said vs. what you're inferring\n5. USE conservative estimates (better to under-promise)\n6. FLAG when more discovery is needed\n\nReturn a JSON object (no markdown fences) with this structure:\n{\n  \"pain_points\": [\n    {\n      \"name\": \"Pain point name\",\n      \"problem\": \"Specific description\",\n      \"baseline_metric\": \"Number if stated, or 'Requires discovery'\",\n      \"business_impact\": \"Cost, time, risk, or revenue impact\",\n      \"evidence\": \"Quote or reference from transcript\",\n      \"confidence\": \"high | medium | low\"\n    }\n  ],\n  \"ai_opportunities\": [\n    {\n      \"name\": \"Opportunity name\",\n      \"pain_point_addressed\": \"Which pain point this solves\",\n      \"proposed_solution\": \"Specific AI solution\",\n      \"implementation_tier\": \"Quick Win (<3mo) | Medium-Term (3-6mo) | Strategic (6+mo)\",\n      \"roi_estimate\": \"Specific numbers if baseline exists, or 'Requires baseline measurement of X'\",\n      \"roi_confidence\": \"High | Medium | Low | Requires Discovery\",\n      \"readiness_concerns\": [\"concern 1\", \"concern 2\"],\n      \"build_buy_partner\": \"Build | Buy | Partner\",\n      \"simpler_alternative\": \"Non-AI alternative if one exists, or null\",\n      \"next_steps\": {\n        \"immediate_action\": \"What they can do this week\",\n        \"discovery_question\": \"What we need to learn\",\n        \"decision_point\": \"What needs to be true to proceed\"\n      }\n    }\n  ],\n  \"non_ai_recommendations\": [\n    {\n      \"problem\": \"Problem name\",\n      \"alternative_solution\": \"Process change, basic automation, hiring, etc.\",\n      \"rationale\": \"Why AI isn't the right fit\"\n    }\n  ]\n}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 6000
+        }
+      },
+      "id": "step2-3-pain-points-opportunities",
+      "name": "Steps 2-3 - Pain Points & Opportunities",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [1780, 300],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ (() => { try { const text = typeof $json.message === 'string' ? $json.message : JSON.stringify($json.message); const cleaned = text.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim(); return JSON.stringify({ analysis: JSON.parse(cleaned), client_context: $('Merge Research Results').item.json.client_context, market_research: $('Merge Research Results').item.json.market_research, ai_research: $('Merge Research Results').item.json.ai_research, original_input: $('Merge Research Results').item.json.original_input }); } catch(e) { return JSON.stringify({ analysis: { raw: $json.message, parse_error: e.message }, client_context: $('Merge Research Results').item.json.client_context, market_research: $('Merge Research Results').item.json.market_research, ai_research: $('Merge Research Results').item.json.ai_research, original_input: $('Merge Research Results').item.json.original_input }); } })() }}",
+        "options": {}
+      },
+      "id": "parse-analysis",
+      "name": "Parse Analysis JSON",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5-20250929",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=You are a Senior AI Strategy Consultant for 12th House AI. You are writing the FINAL consultation report.\n\nYou have completed all analysis steps. Now compile the final structured report.\n\n--- CLIENT CONTEXT ---\n{{ JSON.stringify($json.client_context, null, 2) }}\n--- END CONTEXT ---\n\n--- ANALYSIS (Pain Points & Opportunities) ---\n{{ JSON.stringify($json.analysis, null, 2) }}\n--- END ANALYSIS ---\n\n--- MARKET RESEARCH ---\n{{ $json.market_research.content }}\nCitations: {{ JSON.stringify($json.market_research.citations) }}\n--- END RESEARCH ---\n\nGenerate the COMPLETE final report in this EXACT markdown format:\n\n---\n\n## CLIENT SUMMARY\n\n**Company:** [Name]\n**Industry:** [Industry]\n**Size:** [Employees/Revenue if known]\n**Primary Business Model:** [How they make money]\n\n**Stated Goals:**\n1. [Goal 1]\n2. [Goal 2]\n\n**Known Constraints:**\n- [Constraint 1]\n- [Constraint 2]\n\n---\n\n## PAIN POINTS IDENTIFIED\n\n### Pain Point 1: [Name]\n- **Problem:** [Specific description]\n- **Baseline Metric:** [Number if stated, or \"Requires discovery\"]\n- **Business Impact:** [Cost, time, risk, revenue impact]\n- **Evidence:** \"[Quote from transcript]\"\n\n[Repeat for each]\n\n---\n\n## AI OPPORTUNITIES\n\n[Ranked by priority - highest ROI and feasibility first]\n\n### Opportunity 1: [Name]\n- **Problem Addressed:** [Which pain point]\n- **Proposed Solution:** [Specific AI solution]\n- **Implementation Tier:** [Quick Win (<3 months) | Medium-Term (3-6 months) | Strategic (6+ months)]\n- **ROI Estimate:** [Specific numbers if baseline exists, or \"Requires baseline measurement of X\"]\n- **ROI Confidence:** [High | Medium | Low | Requires Discovery]\n- **Readiness Concerns:** [Data availability, technical capacity, adoption risk, budget]\n- **Build/Buy/Partner:** [Recommendation]\n\n**Next Steps:**\n1. **Immediate Action:** [What they can do this week]\n2. **Discovery Question:** [What we need to learn]\n3. **Decision Point:** [What needs to be true]\n\n[Repeat for each]\n\n---\n\n## NON-AI RECOMMENDATIONS\n\n[Any problems better solved without AI]\n\n### [Problem Name]\n- **Alternative Solution:** [Process change, basic automation, hiring, etc.]\n- **Rationale:** [Why AI isn't the right fit]\n\n---\n\n## OVERALL ASSESSMENT\n\n**Client Readiness Score:** [High | Medium | Low]\n\n**Critical Gaps to Address:**\n- [Gap 1]\n- [Gap 2]\n\n**Recommended Starting Point:** [Which opportunity to pursue first and why]\n\n**Key Research Citations:**\n- [Citation 1]\n- [Citation 2]\n\n---\n\nCRITICAL RULES:\n1. DO NOT invent details not in the analysis data\n2. DO NOT fabricate ROI numbers\n3. DO include \"Requires discovery\" where baseline data is missing\n4. DO rank opportunities by feasibility and impact\n5. DO keep the tone professional but actionable\n6. DO include the research citations at the end"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 8000
+        }
+      },
+      "id": "step4-final-report",
+      "name": "Step 4 - Final Report Generation",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [2220, 300],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ report_markdown: $json.message, client_context: $('Parse Analysis JSON').item.json.client_context, analysis_data: $('Parse Analysis JSON').item.json.analysis, market_research_citations: $('Merge Research Results').item.json.market_research.citations || [], ai_research_content: $('Merge Research Results').item.json.ai_research.content || '', metadata: { generated_at: new Date().toISOString(), model: 'claude-sonnet-4-5-20250929', research_model: 'perplexity-sonar-pro', workflow_version: '1.0.0', methodology: '12th House AI - Problem-First Framework' } }) }}",
+        "options": {}
+      },
+      "id": "compile-output",
+      "name": "Compile Final Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2440, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, report: $json.report_markdown, client_summary: $json.client_context, structured_analysis: $json.analysis_data, citations: $json.market_research_citations, metadata: $json.metadata }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "webhook-response",
+      "name": "Respond - Consultation Report",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-google-sheets",
+              "leftValue": "={{ $('Compile Final Output').item.json.client_context?.company }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "log-gate",
+      "name": "Should Log?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2660, 520]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Consultations"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $('Compile Final Output').item.json.metadata.generated_at }}",
+            "Client": "={{ $('Compile Final Output').item.json.client_context?.company || 'Unknown' }}",
+            "Industry": "={{ $('Compile Final Output').item.json.client_context?.industry || 'Unknown' }}",
+            "Readiness Score": "={{ $('Compile Final Output').item.json.analysis_data?.overall_readiness || 'See report' }}",
+            "Opportunities Count": "={{ $('Compile Final Output').item.json.analysis_data?.ai_opportunities?.length || 0 }}",
+            "Report Preview": "={{ $('Compile Final Output').item.json.report_markdown?.substring(0, 500) || '' }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "google-sheets-log",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2880, 520],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - Receive Client Input": {
+      "main": [
+        [
+          {
+            "node": "Validate & Structure Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Structure Input": {
+      "main": [
+        [
+          {
+            "node": "Input Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Validation": {
+      "main": [
+        [
+          {
+            "node": "Step 1 - Extract Client Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error - Missing Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Step 1 - Extract Client Context": {
+      "main": [
+        [
+          {
+            "node": "Parse Context JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Context JSON": {
+      "main": [
+        [
+          {
+            "node": "Perplexity - Market Research",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Perplexity - AI Opportunity Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Perplexity - Market Research": {
+      "main": [
+        [
+          {
+            "node": "Merge Research Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Perplexity - AI Opportunity Research": {
+      "main": [
+        [
+          {
+            "node": "Merge Research Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Research Results": {
+      "main": [
+        [
+          {
+            "node": "Steps 2-3 - Pain Points & Opportunities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Steps 2-3 - Pain Points & Opportunities": {
+      "main": [
+        [
+          {
+            "node": "Parse Analysis JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Analysis JSON": {
+      "main": [
+        [
+          {
+            "node": "Step 4 - Final Report Generation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Step 4 - Final Report Generation": {
+      "main": [
+        [
+          {
+            "node": "Compile Final Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Final Output": {
+      "main": [
+        [
+          {
+            "node": "Respond - Consultation Report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Log?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Log?": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "12th-house-ai",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "name": "ai-strategy",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "name": "consultation",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "pinData": {},
+  "versionId": "1.0.0"
+}

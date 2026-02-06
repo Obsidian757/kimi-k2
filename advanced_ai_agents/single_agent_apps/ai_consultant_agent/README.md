@@ -121,6 +121,25 @@ Key architectural decisions:
 - **Focus-aware search**: Perplexity searches are tagged with domain focus (business, technology, finance) for more relevant results
 - **Stage-calibrated recommendations**: Advice is tailored to business stage (ideation, MVP, growth, scale)
 
+## n8n Workflow: 12th House AI Strategy Consultant
+
+An alternative deployment as an **n8n automation** that implements the Problem-First Framework for 12th House AI. This version:
+
+- Runs as a webhook-triggered workflow (no Python runtime needed)
+- Uses Claude Sonnet 4.5 for multi-step analysis (context extraction, pain point identification, opportunity evaluation, report generation)
+- Runs two Perplexity sonar-pro searches in parallel (market research + AI opportunity research)
+- Outputs a structured consultation report following the 12th House AI format
+- Optionally logs consultations to Google Sheets
+
+See [`n8n_workflow/README.md`](n8n_workflow/README.md) for setup instructions and API documentation.
+
+```
+POST /webhook/ai-strategy-consultation
+  -> Extract Context (Claude) -> Research (Perplexity x2 parallel)
+  -> Pain Points & Opportunities (Claude) -> Final Report (Claude)
+  -> JSON Response + Google Sheets log
+```
+
 ## Evaluation and Testing
 
 The agent supports ADK's built-in evaluation features:
